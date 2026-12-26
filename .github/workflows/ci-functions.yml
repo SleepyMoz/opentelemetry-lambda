@@ -1,0 +1,91 @@
+name: "CI Functions"
+
+on:
+  push:
+    paths:
+      - '*/functions/**'
+      - '.github/workflows/ci-functions.yml'
+    branches:
+      - main
+  pull_request:
+    paths:
+      - '*/functions/**'
+      - '.github/workflows/ci-functions.yml'
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  analyse:
+    name: Analyse changed functions
+    runs-on: ubuntu-26.04
+    outputs:
+      directories: ${{ steps.changed.outputs.directories }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find changed function directories
+        id: changed
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASE_SHA}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            BASE_SHA="$(git rev-parse HEAD~1)"
+          fi
+          directories=$(git diff --name-only "$BASE_SHA" HEAD |
+            awk -F/ 'NF >= 4 && $2 == "functions" { print $1 "/functions/" $3 }' |
+            grep -E '^[A-Za-z0-9._-]+/functions/[A-Za-z0-9._-]+$' |
+            sort -u |
+            jq -R -s 'split("\n") | map(select(length > 0))')
+          echo "directories=${directories}" >> "$GITHUB_OUTPUT"
+
+  execute:
+    name: ${{ matrix.directory }}
+    needs: analyse
+    if: needs.analyse.outputs.directories != '[]'
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: ${{ fromJson(needs.analyse.outputs.directories) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/setup-sam@341eee193f458fa5aae5d52c94b0c5cf3a1c5a52 # v3
+      - name: Build and test function
+        working-directory: ${{ matrix.directory }}
+        shell: bash
+        env:
+          AWS_DEFAULT_REGION: us-east-1
+          SAM_CLI_TELEMETRY: '0'
+          DIRECTORY: ${{ matrix.directory }}
+        run: |
+          set -euo pipefail
+          template=""
+          for candidate in .aws-sam/template.yml deploy/template.yml template.yml; do
+            if [ -f "$candidate" ]; then
+              template="$candidate"
+              break
+            fi
+          done
+          if [ -z "$template" ]; then
+            echo "No SAM template found in ${DIRECTORY}; skipping"
+            exit 0
+          fi
+          sam validate --template-file "$template"
+          if [ -f run.sh ]; then
+            bash run.sh -b
+          else
+            sam build --use-container --template-file "$template"
+          fi
