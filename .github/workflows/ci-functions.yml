@@ -42,11 +42,14 @@ jobs:
           if [ -z "${BASE_SHA}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             BASE_SHA="$(git rev-parse HEAD~1)"
           fi
-          directories=$(git diff --name-only "$BASE_SHA" HEAD |
-            awk -F/ 'NF >= 4 && $2 == "functions" { print $1 "/functions/" $3 }' |
-            grep -E '^[A-Za-z0-9._-]+/functions/[A-Za-z0-9._-]+$' |
-            sort -u |
-            jq -R -s 'split("\n") | map(select(length > 0))')
+          changed_files="$(git diff --name-only "$BASE_SHA"...HEAD)"
+          directories="$(
+            printf '%s\n' "$changed_files" |
+              awk -F/ 'NF >= 4 && $2 == "functions" { print $1 "/functions/" $3 }' |
+              { grep -E '^[A-Za-z0-9._-]+/functions/[A-Za-z0-9._-]+$' || true; } |
+              sort -u |
+              jq -c -R -s 'split("\n") | map(select(length > 0))'
+          )"
           echo "directories=${directories}" >> "$GITHUB_OUTPUT"
 
   execute:
